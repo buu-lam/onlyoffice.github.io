@@ -10,6 +10,12 @@
   var inputEventSeq = 0;
   /** InternalId du contrôle de contenu sous le curseur lors de la dernière saisie ("" = hors contrôle). */
   var activeContentControlId = "";
+  /** Source du contrôle actif (tag résolu, sinon source par défaut) : détermine le remplacement de ligne. */
+  var activeContentControlSourceId = "";
+  /** Sources dont le champ (contrôle de contenu du docx) remplace toute la ligne au choix : CHANTS et diapos. */
+  var WHOLE_LINE_SOURCES = ["chant", "diapo"];
+  /** Dernière liste hors contrôle sur un champ CHANTS / diapo : le choix remplace le paragraphe entier. */
+  var wholeLineParagraphMode = false;
   /** Dernière liste affichée : Entrée sans sélection prend le choix s'il est unique. */
   var lastShownItems = [];
 
@@ -328,11 +334,32 @@
     return getDefaultSourceId();
   }
 
-  function filterItemsForQuery(sourceId, query) {
+  /** Minuscules, sans accents, ponctuation remplacée par des espaces : « Alléluia Saint-Jean » → « alleluia saint jean ». */
+  function normalizeForMatch(s) {
+    var t = String(s || "").toLowerCase();
+    if (t.normalize) t = t.normalize("NFD").replace(/[̀-ͯ]/g, "");
+    return t.replace(/[^a-z0-9]+/g, " ").trim();
+  }
+
+  function filterItemsForQuery(sourceId, query, anyOrderWords) {
     var all = itemsBySource[sourceId] || [];
     var q = (query || "").toLowerCase().trim();
     var max = getMaxResults();
     if (!q) return all.slice(0, max);
+    if (anyOrderWords) {
+      // Champ CHANTS / diapo : chaque mot tapé doit apparaître, dans n'importe quel ordre
+      // (« Alléluia Saint-Jean » trouve « Messe de Saint-Jean Alléluia »).
+      // Sans accents ni ponctuation (« Alléluia Saint-Jean » = « Alleluia Saint Jean » du catalogue).
+      var words = normalizeForMatch(q).split(" ").filter(Boolean);
+      return all
+        .filter(function (item) {
+          var l = " " + normalizeForMatch(item) + " ";
+          return words.every(function (w) {
+            return l.indexOf(" " + w) !== -1;
+          });
+        })
+        .slice(0, max);
+    }
     return all
       .filter(function (item) {
         return item.toLowerCase().indexOf(q) !== -1;
@@ -604,14 +631,16 @@
     this.executeCommand("close", "");
   };
 
-  function replaceContentControlText(internalId, text) {
+  function replaceContentControlText(internalId, text, wholeLine) {
     window.Asc.scope.lstjoCcId = internalId;
     window.Asc.scope.lstjoCcText = text;
     window.Asc.scope.lstjoCcQuery = window.Asc.plugin.lastReplaceTarget || "";
+    window.Asc.scope.lstjoCcWholeLine = !!wholeLine;
     window.Asc.plugin.callCommand(
       function () {
         var id = Asc.scope.lstjoCcId;
         var txt = Asc.scope.lstjoCcText;
+        var wholeLine = !!Asc.scope.lstjoCcWholeLine;
         var query = String(Asc.scope.lstjoCcQuery || "").trim();
         /** Lignes du contrôle (un paragraphe ou un saut de ligne = une ligne), sans le texte d'invite. */
         function controlLines(cc, isInline) {
@@ -731,7 +760,7 @@
           }
           if (idx === -1) lines = [txt];
           else if (idx === -2) { /* ajouté en nouvelle ligne */ }
-          else lines[idx] = query ? replaceTypedPart(String(lines[idx]), query, txt) : txt;
+          else lines[idx] = wholeLine ? txt : query ? replaceTypedPart(String(lines[idx]), query, txt) : txt;
           var debugInfo = { query: query, before: before, idx: idx };
           // Ligne qui vient d'être complétée : le curseur sera replacé à sa fin.
           var target = idx >= 0 ? idx : idx === -2 ? lines.length - 1 : 0;
@@ -818,6 +847,47 @@
     window.Asc.plugin.executeMethod("InputText", [chosen, typed]);
   }
 
+  /**
+   * Remplace tout le paragraphe sous le curseur (la ligne d'un champ CHANTS / diapo) par `text`.
+   * Repli sur ReplaceCurrentSentence si le paragraphe ne peut pas être vidé.
+   */
+  function replaceCurrentParagraphText(text) {
+    window.Asc.scope.lstjoParaText = text;
+    window.Asc.plugin.callCommand(
+      function () {
+        var txt = Asc.scope.lstjoParaText;
+        var para = Api.GetDocument().GetCurrentParagraph();
+        if (!para || typeof para.RemoveElement !== "function" || typeof para.AddElement !== "function") return false;
+        // Lignes du paragraphe (Maj+Entrée = saut de ligne) : seule la dernière, celle de la saisie, est remplacée.
+        var parts = String(para.GetText() || "").split(/\r\n|\r|\n|\u000b/);
+        parts[parts.length - 1] = txt;
+        // Police du premier élément (sinon le texte inséré prend la police par défaut).
+        var font = null;
+        var first = para.GetElementsCount() > 0 ? para.GetElement(0) : null;
+        if (first && typeof first.GetTextPr === "function") {
+          var pr = first.GetTextPr();
+          if (pr) font = { size: pr.GetFontSize ? pr.GetFontSize() : null, family: pr.GetFontFamily ? pr.GetFontFamily() : null };
+        }
+        for (var i = para.GetElementsCount() - 1; i >= 0; i--) para.RemoveElement(i);
+        if (para.GetElementsCount() !== 0) return false;
+        var run = Api.CreateRun();
+        for (var b = 0; b < parts.length; b++) {
+          if (b > 0) run.AddLineBreak();
+          run.AddText(parts[b]);
+        }
+        if (font && font.size) run.SetFontSize(font.size);
+        if (font && font.family) run.SetFontFamily(font.family);
+        para.AddElement(run);
+        return true;
+      },
+      false,
+      true,
+      function (ok) {
+        if (!ok) window.Asc.plugin.executeMethod("ReplaceCurrentSentence", [text, "entirely"]);
+      }
+    );
+  }
+
   window.Asc.plugin.inputHelper_onSelectItem = function (item) {
     // Entrée sans élément surligné (flèches non utilisées) : on prend le premier choix.
     if ((!item || !item.text) && lastShownItems.length) item = lastShownItems[0];
@@ -825,7 +895,11 @@
     lastShownItems = [];
     setTimeout(forwardTargetChangedIfPending, 0);
     var et = window.Asc.plugin.info && window.Asc.plugin.info.editorType;
-    if (getCompletionScope() === "word" || et === "cell") {
+    var paragraphMode = wholeLineParagraphMode && !activeContentControlId && et !== "cell";
+    wholeLineParagraphMode = false;
+    if (paragraphMode) {
+      replaceCurrentParagraphText(item.text);
+    } else if (getCompletionScope() === "word" || et === "cell") {
       // Tableur : pas de ReplaceCurrentSentence ni de contrôle de contenu → InputText remplace la saisie en cours.
       var toReplace = window.Asc.plugin.lastReplaceTarget;
       if (toReplace === undefined || toReplace === null) toReplace = getReplaceSegment();
@@ -834,7 +908,8 @@
     } else if (activeContentControlId) {
       // Dans un contrôle de contenu : remplacer seulement son contenu (ReplaceCurrentSentence
       // déborde sur la phrase entière autour d’un contrôle inline, ex. « Animateur : [nom] »).
-      replaceContentControlText(activeContentControlId, item.text);
+      // Champs CHANTS et diapos : toute la ligne en cours est remplacée par le choix.
+      replaceContentControlText(activeContentControlId, item.text, WHOLE_LINE_SOURCES.indexOf(activeContentControlSourceId) !== -1);
     } else {
       // Hors contrôle : si la phrase contient plus que la saisie (« Anne Leroy, Pi »), ne remplacer que la saisie.
       var typed = String(window.Asc.plugin.lastReplaceTarget || "").trim();
@@ -877,6 +952,7 @@
     }
 
     syncFullTextFromData(data);
+    wholeLineParagraphMode = false;
 
     var seq = ++inputEventSeq;
     var minChars = getMinChars();
@@ -898,9 +974,9 @@
 
       window.Asc.plugin.lastReplaceTarget = replaceTarget;
 
-      function showForSource(sourceId) {
+      function showForSource(sourceId, anyOrderWords) {
         if (seq !== inputEventSeq) return;
-        var variants = filterItemsForQuery(sourceId, query);
+        var variants = filterItemsForQuery(sourceId, query, !!anyOrderWords);
         // Texte déjà égal à un choix (nom qui vient d'être validé) : rien à compléter.
         var lq = query.toLowerCase();
         if (lq && variants.some(function (v) { return v.toLowerCase() === lq; })) variants = [];
@@ -934,18 +1010,59 @@
         window.Asc.plugin.getInputHelper().show(sizes.w, sizes.h, false);
       }
 
+      /**
+       * Champ CHANTS / diapo : la requête est tout le paragraphe (= la ligne) sous le curseur, pas seulement
+       * ce qui vient d'être tapé. Hors contrôle, le choix remplacera ce paragraphe (wholeLineParagraphMode).
+       */
+      function showCursorSource(sourceId, isControl) {
+        if (WHOLE_LINE_SOURCES.indexOf(sourceId) === -1) {
+          showForSource(sourceId);
+          return;
+        }
+        window.Asc.plugin.callCommand(
+          function () {
+            var para = Api.GetDocument().GetCurrentParagraph();
+            return para ? String(para.GetText() || "") : "";
+          },
+          false,
+          true,
+          function (line) {
+            if (seq !== inputEventSeq) return;
+            // Requête = ligne en cours : le segment après le dernier saut de ligne du paragraphe.
+            var lineParts = String(line || "").split(/\r\n|\r|\n|\u000b/);
+            var lineQuery = lineParts[lineParts.length - 1].replace(/\s+$/, "").trim();
+            if (lineQuery.length < minChars) {
+              lastShownItems = [];
+              setTimeout(forwardTargetChangedIfPending, 0);
+              window.Asc.plugin.getInputHelper().unShow();
+              return;
+            }
+            query = lineQuery;
+            replaceTarget = lineQuery;
+            window.Asc.plugin.lastReplaceTarget = lineQuery;
+            wholeLineParagraphMode = !isControl;
+            showForSource(sourceId, true);
+          }
+        );
+      }
+
       window.Asc.plugin.executeMethod("GetCurrentContentControlPr", [], function (obj) {
         if (seq !== inputEventSeq) return;
         activeContentControlId = obj && obj.InternalId ? String(obj.InternalId) : "";
         var fromTag = obj && obj.Tag ? parseSourceFromTag(String(obj.Tag).trim()) : null;
-        if (fromTag || obj) {
-          showForSource(fromTag || getDefaultSourceId());
+        activeContentControlSourceId = activeContentControlId ? fromTag || getDefaultSourceId() : "";
+        if (activeContentControlId) {
+          showCursorSource(activeContentControlSourceId, true);
+          return;
+        }
+        if (obj) {
+          showCursorSource(fromTag || getDefaultSourceId(), false);
           return;
         }
         // Hors contrôle de contenu : « Diapo » dans la cellule de gauche → catalogue des diapos.
         var rt = window.LstjoRuntime;
         if (!rt || typeof rt.readCursorCellContext !== "function") {
-          showForSource(getDefaultSourceId());
+          showCursorSource(getDefaultSourceId(), false);
           return;
         }
         var et = window.Asc.plugin.info && window.Asc.plugin.info.editorType;
@@ -969,7 +1086,7 @@
             parseSourceFromTag(ctx.cellTag || "") ||
             parseSourceFromTag(ctx.header || "") ||
             (rt.isDiapoCellLabel(ctx.left) ? findSourceIdByName("diapo") : null);
-          showForSource(id || getDefaultSourceId());
+          showCursorSource(id || getDefaultSourceId(), false);
         });
       });
     }

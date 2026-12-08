@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.63
+
+- Autocomplétion des champs CHANTS et diapos (hors contrôle de contenu) : la recherche porte sur la ligne en cours (segment après le dernier saut de ligne Maj+Entrée), sans tenir compte des accents, de la ponctuation ni de l’ordre des mots (« Alléluia Saint-Jean » trouve « Messe de Saint Jean - AL68-19 - 30 - Alleluia »).
+- Au choix, seule cette ligne est remplacée ; les autres lignes du paragraphe sont conservées.
+- Dans un contrôle de contenu CHANTS / diapo, toute la ligne est remplacée par le choix. Les autres contrôles gardent le remplacement de la seule saisie.
+
 ## 2.1.62
 
 - Nouveau bouton « Générer playlist PPTX » (3ᵉ du pied de panneau) : `liste_diapos_pptx.playlist.txt` pour pptxview, sans `..\` (chemins relatifs au menu, ex. `Diapos\X.pptx`, sinon depuis la racine) ; `diapos-pptx.bat` créé s’il manque (nécessite l’app Liturgie à jour).

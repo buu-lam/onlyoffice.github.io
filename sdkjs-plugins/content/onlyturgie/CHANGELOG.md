@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.1.64
+
+- Connexion automatique : si l’app Liturgie fournit l’hôte et un jeton personnel dans la configuration de l’éditeur (`editorConfig.plugins.options.all.onlyturgie`, ajouté par le patch du connecteur ONLYOFFICE), le plugin les enregistre à chaque ouverture (jeton renouvelé). Plus besoin de la page « Installer Onlyturgie » ni du bouton Connecter (toujours disponibles).
+
 ## 2.1.63
 
 - Autocomplétion des champs CHANTS et diapos (hors contrôle de contenu) : la recherche porte sur la ligne en cours (segment après le dernier saut de ligne Maj+Entrée), sans tenir compte des accents, de la ponctuation ni de l’ordre des mots (« Alléluia Saint-Jean » trouve « Messe de Saint Jean - AL68-19 - 30 - Alleluia »).

@@ -169,6 +169,25 @@
     if (obj.lstjo && typeof obj.lstjo === "object") applyBridgeObject(obj.lstjo);
   }
 
+  /** Enregistre hôte + jeton injectés par le serveur (même effet que le message « onlyturgie:setup »). */
+  function applyInjectedCredentials(obj) {
+    if (typeof obj === "string") {
+      try {
+        obj = JSON.parse(obj);
+      } catch (e) {
+        obj = null;
+      }
+    }
+    obj = parseBridgeObject(obj);
+    if (!obj) return;
+    var host = normalizeHost(obj.apiHost);
+    var token = String(obj.token || "").trim();
+    if (!host || !token) return;
+    setApiHost(host);
+    setApiToken(token);
+    setAuthMode("token");
+  }
+
   /** Lit apiHost / authMode injectés par l’intégration (pluginsData, info, config lstjo). */
   function syncFromEditorBridge() {
     var cfg = getLstjoConfig();
@@ -181,6 +200,13 @@
     if (!p) return;
     var info = p.info || {};
     var candidates = [info.onlyturgie, info.lstjo, info.customization && info.customization.onlyturgie];
+    // Hôte + jeton personnel fournis par l'app Liturgie à l'ouverture de l'éditeur (editorConfig.plugins.options,
+    // ajouté côté serveur par le patch du connecteur) : connexion automatique, jeton renouvelé à chaque ouverture.
+    var opts = info.options;
+    if (opts && typeof opts === "object") {
+      applyInjectedCredentials(opts.onlyturgie);
+      applyInjectedCredentials(opts.all && opts.all.onlyturgie);
+    }
     for (var i = 0; i < candidates.length; i++) {
       var c = candidates[i];
       if (typeof c === "string") {
